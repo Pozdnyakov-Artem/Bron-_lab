@@ -7,6 +7,7 @@ import yaml
 from .errors import LabError
 
 ID = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+ILLUSTRATION = re.compile(r"[a-z0-9-]{1,40}\.webp")
 TIME = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
@@ -113,6 +114,12 @@ def load_config(path):
             fail(f"equipment.{uid}.status: available / hidden")
         item.setdefault("category", "Оборудование")
         text(item["category"], f"equipment.{uid}.category", 80)
+        if type(item.setdefault("demo", False)) is not bool:
+            fail(f"equipment.{uid}.demo: требуется true или false")
+        image = item.get("illustration")
+        if image is not None and (not item["demo"] or not isinstance(image, str) or not ILLUSTRATION.fullmatch(image)
+                                  or not Path(__file__).with_name("static").joinpath("catalog", image).is_file()):
+            fail(f"equipment.{uid}.illustration: нужен файл WebP из каталога приложения")
     users = []
     user_ids = set()
     for group in ("admin_users", "users"):

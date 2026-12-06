@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS equipment (
  description TEXT NOT NULL, category TEXT NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('available','hidden'))
 );
+CREATE TABLE IF NOT EXISTS equipment_photos (
+ equipment_id TEXT PRIMARY KEY NOT NULL REFERENCES equipment(id) ON DELETE CASCADE,
+ version TEXT NOT NULL, content BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS users (
  id TEXT PRIMARY KEY, name TEXT NOT NULL,
  role TEXT NOT NULL CHECK(role IN ('student','teacher','admin')), password_hash TEXT,
@@ -34,6 +38,14 @@ WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.id != NEW.id AND b.equipment_id=NE
  AND b.date=NEW.date AND b.start_time < NEW.end_time AND b.end_time > NEW.start_time)
 BEGIN SELECT RAISE(ABORT,'BOOKING_CONFLICT'); END;
 """
+
+EQUIPMENT_VIEW = """SELECT e.*, p.version AS photo_version FROM equipment e
+    LEFT JOIN equipment_photos p ON p.equipment_id=e.id"""
+DEMO_ADMIN = "admin-demo"
+
+
+def can_manage_equipment(actor, item):
+    return actor["role"] == "admin" and (actor["id"] != DEMO_ADMIN or item["created_by"] == DEMO_ADMIN)
 
 
 class Repository:
@@ -77,16 +89,28 @@ class Repository:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT NOT NULL DEFAULT 'config'")
             if "email" not in {row[1] for row in con.execute("PRAGMA table_info(users)")}:
                 con.execute("ALTER TABLE users ADD COLUMN email TEXT COLLATE NOCASE")
+            equipment_columns = {row[1] for row in con.execute("PRAGMA table_info(equipment)")}
+            if "managed" not in equipment_columns:
+                con.execute("ALTER TABLE equipment ADD COLUMN managed INTEGER NOT NULL DEFAULT 0")
+            if "created_by" not in equipment_columns:
+                con.execute("ALTER TABLE equipment ADD COLUMN created_by TEXT")
+            if "demo" not in equipment_columns:
+                con.execute("ALTER TABLE equipment ADD COLUMN demo INTEGER NOT NULL DEFAULT 0")
+            if "illustration" not in equipment_columns:
+                con.execute("ALTER TABLE equipment ADD COLUMN illustration TEXT")
             con.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email COLLATE NOCASE) WHERE email IS NOT NULL")
-            con.execute("UPDATE equipment SET status='hidden' WHERE source='config'")
+            con.execute("UPDATE equipment SET status='hidden' WHERE source='config' AND managed=0")
             for item in config["equipment"]:
                 existing = con.execute("SELECT source FROM equipment WHERE id=?", (item["id"],)).fetchone()
                 if existing and existing["source"] != "config":
                     raise LabError("CONFIG_INVALID", f"ID {item['id']} принадлежит карточке, созданной на сайте")
-                con.execute("""INSERT INTO equipment(id,name,location,description,category,status) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                con.execute("""INSERT INTO equipment(id,name,location,description,category,status,demo,illustration)
+                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                 name=excluded.name, location=excluded.location, description=excluded.description,
-                category=excluded.category, status=excluded.status""", tuple(item[k] for k in
-                ("id", "name", "location", "description", "category", "status")))
+                category=excluded.category, status=excluded.status, demo=excluded.demo,
+                illustration=excluded.illustration WHERE equipment.managed=0""",
+                (*[item[k] for k in ("id", "name", "location", "description", "category", "status")],
+                 item.get("demo", False), item.get("illustration")))
             con.execute("UPDATE users SET active=0 WHERE source='config'")
             for item in config["all_users"]:
                 existing = con.execute("SELECT source FROM users WHERE id=?", (item["id"],)).fetchone()
@@ -120,9 +144,29 @@ class Repository:
                 raise
             raise LabError("DB_ERROR", "Невозможно прочитать базу для dry-run", 503) from exc
 
-    def catalog(self):
+    def catalog(self, include_hidden=False):
         with self.connection() as con:
-            return [dict(row) for row in con.execute("SELECT * FROM equipment WHERE status='available' ORDER BY name")]
+            return self.catalog_rows(con, include_hidden)
+
+    @staticmethod
+    def catalog_rows(con, include_hidden):
+        return [dict(row) for row in con.execute(
+            EQUIPMENT_VIEW + " WHERE e.status='available' OR ? ORDER BY e.name", (include_hidden,)
+        )]
+
+    def catalog_snapshot(self, date, include_hidden):
+        with self.connection() as con:
+            con.execute("BEGIN")
+            equipment = self.catalog_rows(con, include_hidden)
+            availability = {item["id"]: [] for item in equipment if item["status"] == "available"}
+            rows = con.execute("""SELECT b.equipment_id,b.start_time,b.end_time FROM bookings b
+                JOIN equipment e ON e.id=b.equipment_id WHERE b.date=? AND e.status='available'
+                ORDER BY b.equipment_id,b.start_time""", (date,))
+            for row in rows:
+                availability[row["equipment_id"]].append(
+                    {"start_time": row["start_time"], "end_time": row["end_time"]}
+                )
+            return equipment, availability
 
     def user(self, uid):
         with self.connection() as con:
@@ -147,7 +191,7 @@ class Repository:
             con.commit()
             return result
 
-    def add_equipment(self, actor_id, item):
+    def add_equipment(self, actor_id, item, photo=None):
         uid = "e-" + uuid.uuid4().hex
         with self.connection() as con:
             con.execute("BEGIN IMMEDIATE")
@@ -156,11 +200,47 @@ class Repository:
                 raise LabError("PERMISSION_DENIED", "Добавлять предметы может только администратор", 403)
             if con.execute("SELECT count(*) FROM equipment").fetchone()[0] >= 30:
                 raise LabError("EQUIPMENT_LIMIT", "Достигнут лимит пилота: 30 предметов, включая скрытые", 409)
-            con.execute("""INSERT INTO equipment(id,name,location,description,category,status,source)
-                VALUES(?,?,?,?,?,'available','web')""", (uid, item["name"], item["location"], item["description"], item["category"]))
-            result = dict(con.execute("SELECT * FROM equipment WHERE id=?", (uid,)).fetchone())
+            con.execute("""INSERT INTO equipment(id,name,location,description,category,status,source,created_by)
+                VALUES(?,?,?,?,?,'available','web',?)""",
+                (uid, item["name"], item["location"], item["description"], item["category"], actor_id))
+            self.save_photo(con, uid, photo, False)
+            result = dict(con.execute(EQUIPMENT_VIEW + " WHERE e.id=?", (uid,)).fetchone())
             con.commit()
             return result
+
+    @staticmethod
+    def save_photo(con, uid, photo, remove):
+        if photo:
+            con.execute("""INSERT INTO equipment_photos(equipment_id,version,content) VALUES(?,?,?)
+                ON CONFLICT(equipment_id) DO UPDATE SET version=excluded.version, content=excluded.content""",
+                (uid, *photo))
+        elif remove:
+            con.execute("DELETE FROM equipment_photos WHERE equipment_id=?", (uid,))
+
+    def update_equipment(self, actor_id, uid, item, status, photo=None, remove=False):
+        with self.connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            actor = con.execute("SELECT id,role FROM users WHERE id=? AND active=1", (actor_id,)).fetchone()
+            existing = con.execute("SELECT status,created_by FROM equipment WHERE id=?", (uid,)).fetchone()
+            if not existing:
+                raise LabError("EQUIPMENT_NOT_FOUND", "Карточка оборудования не найдена", 404)
+            if not actor or not can_manage_equipment(actor, existing):
+                raise LabError("PERMISSION_DENIED", "У вас нет прав на изменение этой карточки", 403)
+            con.execute("""UPDATE equipment SET name=?,location=?,description=?,category=?,status=?,managed=1
+                WHERE id=?""", (item["name"], item["location"], item["description"], item["category"],
+                                status or existing["status"], uid))
+            self.save_photo(con, uid, photo, remove)
+            result = dict(con.execute(EQUIPMENT_VIEW + " WHERE e.id=?", (uid,)).fetchone())
+            con.commit()
+            return result
+
+    def equipment_photo(self, uid, user):
+        with self.connection() as con:
+            row = con.execute("""SELECT p.content,e.status,e.created_by FROM equipment_photos p
+                JOIN equipment e ON e.id=p.equipment_id WHERE e.id=?""", (uid,)).fetchone()
+            if not row or (row["status"] != "available" and not can_manage_equipment(user, row)):
+                raise LabError("PHOTO_NOT_FOUND", "Фотография не найдена", 404)
+            return row["content"]
 
     def occupancy(self, uid, date):
         with self.connection() as con:
@@ -168,6 +248,20 @@ class Repository:
                 raise LabError("EQUIPMENT_NOT_FOUND", f"Прибор {uid} не найден в каталоге", 404)
             return [dict(row) for row in con.execute(
                 "SELECT start_time,end_time FROM bookings WHERE equipment_id=? AND date=? ORDER BY start_time", (uid, date))]
+
+    def occupancy_range(self, uid, start, end):
+        days = {}
+        with self.connection() as con:
+            rows = con.execute(
+                """SELECT date,start_time,end_time FROM bookings
+                   WHERE equipment_id=? AND date BETWEEN ? AND ? ORDER BY date,start_time""",
+                (uid, start, end),
+            )
+            for row in rows:
+                days.setdefault(row["date"], []).append(
+                    {"start_time": row["start_time"], "end_time": row["end_time"]}
+                )
+        return days
 
     def mine(self, uid):
         with self.connection() as con:

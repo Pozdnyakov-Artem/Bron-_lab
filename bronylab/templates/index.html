@@ -7,7 +7,10 @@
   <title>БроньЛаб — оборудование для ваших идей</title>
   <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/style.css?v=20261019-3">
-  <script src="/static/app.js?v=20261019-3" defer></script>
+  <link rel="stylesheet" href="/static/equipment.css?v=2">
+  <link rel="stylesheet" href="/static/assistant.css?v=1">
+  <script src="/static/app.js?v=20261207-3" defer></script>
+  {% if assistant_enabled %}<script src="/static/assistant.js?v=2" defer></script>{% endif %}
 </head>
 <body>
   <div id="boot" class="boot">БроньЛаб · загружаем лабораторию…</div>
@@ -52,12 +55,40 @@
         <section id="catalog-view">
           <div class="hero"><div><span class="eyebrow">МЕСТО, ГДЕ НАЧИНАЮТСЯ ИДЕИ</span><h1>Техника есть.<br>Дело за вами.</h1><p>Выберите оборудование для занятия или проекта.<br>Свободное время и подтверждение — в пару шагов.</p><div class="hero-meta"><span class="dot"></span><span id="hours-label"></span><span class="hero-divider">/</span><span id="zone-label"></span></div></div><div class="hero-art" aria-hidden="true"><div class="art-ring"></div><img src="/static/camera.svg" alt=""><span class="art-sticker">ПЛАНИРУЙТЕ.<br>СОЗДАВАЙТЕ.</span><span class="art-spark">✳</span></div></div>
           <div class="stats"><div><span class="stat-icon">▦</span><div><strong id="stat-total">—</strong><span>приборов в каталоге</span></div></div><div><span class="stat-icon mint">◷</span><div><strong id="stat-free">—</strong><span>свободны весь выбранный день</span></div></div><div><span class="stat-icon sand">▤</span><div><strong id="stat-mine">—</strong><span>ваших предстоящих броней</span></div></div></div>
+          {% if assistant_enabled %}
+          <section class="assistant-panel" aria-labelledby="assistant-title">
+            <h2 id="assistant-title">ИИ-помощник</h2>
+            <p id="assistant-hint">Опишите задачу, чтобы подобрать оборудование и проверить свободное время. Вопрос передаётся модели. Не вводите личные данные.</p>
+            <form id="assistant-form">
+              <label>Что вам нужно?
+                <input id="assistant-query" type="text" maxlength="350" required placeholder="Камера для интервью завтра на два часа" aria-describedby="assistant-hint">
+              </label>
+              <label>Дата (необязательно)
+                <input id="assistant-date" type="date">
+              </label>
+              <button id="assistant-submit" class="primary" type="submit">Спросить</button>
+            </form>
+            <p id="assistant-status" role="status" hidden></p>
+            <div id="assistant-results"></div>
+          </section>
+          {% endif %}
           <div class="section-title"><div><h2>Каталог оборудования <span id="catalog-count"></span></h2><p>Всё необходимое для вашей следующей работы</p></div><div class="catalog-actions"><button id="add-equipment" class="add-button" hidden>+ Добавить предмет</button><button id="refresh" class="text-button">↻ Обновить</button></div></div>
           <div class="filters"><label class="search-wrap"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="Поиск оборудования" placeholder="Название, описание или аудитория"></label><label class="date-filter"><span>Дата брони</span><input type="date" id="catalog-date" required aria-label="Дата брони"></label></div>
           <div id="categories" class="categories" role="group" aria-label="Категории оборудования"></div>
+          <div class="catalog-toggles">
+            <label class="catalog-select">Место выдачи
+              <select id="catalog-location"><option value="">Все места</option></select>
+            </label>
+            <label class="catalog-select">Сортировка
+              <select id="catalog-sort"><option value="name">По названию</option><option value="free">Больше свободного времени</option></select>
+            </label>
+            <label class="availability-filter"><input id="only-free" type="checkbox"> Только со свободным временем</label>
+            <label id="show-hidden-label" class="availability-filter" hidden><input id="show-hidden" type="checkbox"> Скрытые карточки</label>
+            <button type="button" class="text-button" id="reset-catalog" hidden>Сбросить фильтры</button>
+          </div>
           <p id="catalog-error" role="alert" class="form-error" hidden></p>
           <div id="equipment-grid" class="equipment-grid" aria-live="polite"></div>
-          <div id="catalog-empty" class="empty" hidden><span aria-hidden="true">⌕</span><h3>Ничего не нашлось</h3><p>Попробуйте другое название или выберите все категории.</p></div>
+          <div id="catalog-empty" class="empty" hidden><span aria-hidden="true">⌕</span><h3>Ничего не нашлось</h3><p id="catalog-empty-hint">Попробуйте другое название или выберите все категории.</p></div>
           <div class="catalog-footer"><span>Бронь подтверждается сразу после проверки расписания</span><span>Физическая выдача — у сотрудника лаборатории</span></div>
         </section>
         <section id="mine-view" hidden><div class="page-heading"><span class="eyebrow">ВАШИ ПЛАНЫ</span><h1>Мои брони</h1><p>Оборудование, время и место получения — под рукой.</p></div><div class="notice">Перед получением обратитесь к ответственному сотруднику. Подтверждение брони резервирует время использования.</div><div id="my-bookings" class="bookings-list"></div><div id="mine-empty" class="empty" hidden><span>▤</span><h3>Пока нет броней</h3><p>Найдите оборудование в каталоге и выберите свободное время.</p><button id="to-catalog" class="primary">Перейти в каталог →</button></div></section>
@@ -66,7 +97,28 @@
     </div>
   </div>
   <dialog id="booking-dialog" aria-labelledby="detail-title"><div class="dialog-top"><span class="eyebrow">БРОНИРОВАНИЕ ОБОРУДОВАНИЯ</span><button id="close-dialog" class="close-button" aria-label="Закрыть карточку">×</button></div><div class="detail-layout"><div class="detail-info"><div class="detail-art"><img id="detail-image" src="/static/camera.svg" alt=""></div><span id="detail-category" class="tiny"></span><h2 id="detail-title"></h2><p id="detail-description"></p><div class="location-block"><span class="tiny">МЕСТО ПОЛУЧЕНИЯ</span><strong id="detail-location"></strong><p>Оборудование выдаёт ответственный сотрудник.</p></div></div><form id="booking-form" class="booking-form"><h3>Выберите свободное время</h3><p class="muted" id="detail-hours"></p><label for="detail-date">Дата</label><input type="date" id="detail-date" required><div class="schedule-heading"><strong>Занятость на эту дату</strong><span id="schedule-state"></span></div><div id="timeline" class="timeline" aria-hidden="true"></div><div id="occupancy" class="occupancy" aria-live="polite"></div><div class="free-slots-label">Свободные интервалы</div><div id="free-slots" class="free-slots"></div><div class="time-fields"><div><label for="start-time">Начало</label><input type="time" id="start-time" required step="60"></div><span aria-hidden="true">→</span><div><label for="end-time">Окончание</label><input type="time" id="end-time" required step="60"></div></div><p id="booking-error" class="form-error" role="alert" hidden></p><button type="submit" id="book-submit" class="primary">Подтвердить бронь <span aria-hidden="true">→</span></button><p class="booking-note">Бронь на один день, в рабочие часы лаборатории.<br>При совпадении времени первая подтверждённая заявка получает приоритет.</p></form></div></dialog>
-  <dialog id="equipment-dialog" class="equipment-dialog" aria-labelledby="equipment-title"><div class="dialog-top"><span class="eyebrow">ДЛЯ АДМИНИСТРАТОРА</span><button type="button" id="close-equipment" class="close-button" aria-label="Закрыть добавление предмета">×</button></div><form id="equipment-form" class="equipment-form"><h2 id="equipment-title">Добавить предмет</h2><p class="muted">Новая карточка сразу появится в общем каталоге.</p><label for="equipment-name">Название предмета</label><input id="equipment-name" required maxlength="150" placeholder="Например, Штатив Manfrotto Compact"><label for="equipment-location">Место получения</label><input id="equipment-location" required maxlength="150" placeholder="Например, Медиакласс, ауд. 312"><label for="equipment-category">Категория</label><input id="equipment-category" required maxlength="80" list="equipment-categories" placeholder="Выберите или введите свою"><datalist id="equipment-categories"></datalist><label for="equipment-description">Описание <span class="muted">(необязательно)</span></label><textarea id="equipment-description" rows="4" maxlength="2000" placeholder="Характеристики и комплектация"></textarea><p class="field-hint">В пилоте — до 30 предметов, включая скрытые. Карточки сохраняются на сервере.</p><p id="equipment-error" class="form-error" role="alert" hidden></p><button type="submit" id="equipment-submit" class="primary">Добавить в каталог <span aria-hidden="true">→</span></button></form></dialog>
+  <dialog id="equipment-dialog" class="equipment-dialog" aria-labelledby="equipment-title">
+    <div class="dialog-top"><span class="eyebrow">ДЛЯ АДМИНИСТРАТОРА</span><button type="button" id="close-equipment" class="close-button" aria-label="Закрыть редактор карточки">×</button></div>
+    <form id="equipment-form" class="equipment-form">
+      <h2 id="equipment-title">Добавить предмет</h2>
+      <label for="equipment-name">Название предмета</label><input id="equipment-name" name="name" required maxlength="150" placeholder="Штатив Manfrotto Compact">
+      <label for="equipment-location">Место получения</label><input id="equipment-location" name="location" required maxlength="150" placeholder="Медиакласс, ауд. 312">
+      <label for="equipment-category">Категория</label><input id="equipment-category" name="category" required maxlength="80" list="equipment-categories"><datalist id="equipment-categories"></datalist>
+      <label for="equipment-description">Описание <span class="muted">(необязательно)</span></label><textarea id="equipment-description" name="description" rows="3" maxlength="2000"></textarea>
+      <label for="equipment-photo">Фотография <span class="muted">(необязательно)</span></label>
+      <img id="equipment-photo-current" class="equipment-photo-current" alt="Текущая фотография оборудования" hidden>
+      <input id="equipment-photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="photo-format">
+      <p class="field-hint" id="photo-format">JPG, PNG или WebP, до 5 МБ и 20 мегапикселей. Новая фотография заменяет текущую.</p>
+      <label class="equipment-remove-photo" id="remove-photo-label" hidden><input id="remove-photo" name="remove_photo" value="1" type="checkbox"> Удалить текущую фотографию</label>
+      <div id="equipment-visibility" hidden>
+        <label for="equipment-status">Видимость</label>
+        <select id="equipment-status" name="status"><option value="available">В каталоге</option><option value="hidden">Скрыта</option></select>
+        <p class="field-hint">Скрытие закрывает новые бронирования. Подтверждённые брони сохраняются.</p>
+      </div>
+      <p id="equipment-error" class="form-error" role="alert" hidden></p>
+      <button type="submit" id="equipment-submit" class="primary">Добавить в каталог</button>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="status" hidden><span aria-hidden="true">✓</span><div><strong id="toast-title">Бронь подтверждена</strong><p id="toast-message"></p></div><button id="close-toast" aria-label="Закрыть уведомление">×</button></div>
   <noscript>Для бронирования включите JavaScript в браузере.</noscript>
 </body>

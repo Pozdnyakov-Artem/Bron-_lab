@@ -78,6 +78,94 @@ equipment:
   description: Недоступна в пилоте.
   category: Камеры
   status: hidden
+- id: demo-video-tripod
+  name: Видеоштатив с поворотной головкой
+  location: Медиакласс, ауд. 312
+  category: Съёмка и свет
+  description: Для интервью, записи лекций и плавных панорам. Перед выдачей проверьте совместимость быстросъёмной площадки с камерой.
+  demo: true
+  illustration: tripod.webp
+- id: demo-led-panel
+  name: Светодиодная панель с рассеивателем
+  location: Медиакласс, ауд. 312
+  category: Съёмка и свет
+  description: Подходит для подсветки лица на интервью или съёмки небольших предметов. В подборе можно запросить панель вместе со штативом.
+  demo: true
+  illustration: led-panel.webp
+- id: demo-usb-mic
+  name: Настольный USB-микрофон
+  location: Медиакласс, ауд. 312
+  category: Аудио
+  description: Для подкастов, озвучки и онлайн-защиты. Подключается к компьютеру по USB. Для записи двух собеседников лучше выбрать комплект петличек.
+  demo: true
+  illustration: usb-mic.webp
+- id: demo-usb-microscope
+  name: Цифровой USB-микроскоп
+  location: Лаборатория, ауд. 214
+  category: Лабораторное
+  description: Для просмотра поверхности материалов и записи изображений на компьютер. Образец кладут на площадку под объективом.
+  demo: true
+  illustration: microscope.webp
+- id: demo-lavalier-pair
+  name: Комплект из двух петличных микрофонов
+  location: Медиакласс, ауд. 312
+  category: Аудио
+  description: Для интервью вдвоём и репортажей. Перед съёмкой уточните, какой разъём нужен камере или телефону.
+  demo: true
+- id: demo-headphones
+  name: Закрытые студийные наушники
+  location: Медиакласс, ауд. 312
+  category: Аудио
+  description: Для контроля записи, монтажа речи и проверки звука без прослушивания через колонки.
+  demo: true
+- id: demo-phone-mount
+  name: Держатель смартфона с мини-штативом
+  location: Медиакласс, ауд. 312
+  category: Съёмка и свет
+  description: Для съёмки коротких роликов, лекций и демонстрации макетов на столе.
+  demo: true
+- id: demo-presentation-remote
+  name: Беспроводной пульт для презентаций
+  location: Лаборатория, ауд. 210
+  category: Презентации
+  description: Для переключения слайдов во время защиты проекта. USB-приёмник подключается к компьютеру.
+  demo: true
+- id: demo-projection-screen
+  name: Переносной экран для проектора
+  location: Лаборатория, ауд. 210
+  category: Презентации
+  description: Выручает в аудитории без стационарного экрана. Проектор бронируется отдельно.
+  demo: true
+- id: demo-hdmi-adapter
+  name: Переходник USB-C → HDMI
+  location: Лаборатория, ауд. 210
+  category: Презентации
+  description: Для подключения ноутбука к проектору или монитору. Порт USB-C должен поддерживать вывод видео.
+  demo: true
+- id: demo-multimeter
+  name: Цифровой мультиметр
+  location: Лаборатория, ауд. 214
+  category: Лабораторное
+  description: Для измерения сопротивления и напряжения в учебных низковольтных схемах. Выдаётся с измерительными щупами.
+  demo: true
+- id: demo-caliper
+  name: Цифровой штангенциркуль
+  location: Лаборатория, ауд. 214
+  category: Лабораторное
+  description: Для измерения внешних и внутренних размеров деталей, а также глубины отверстий.
+  demo: true
+- id: demo-scale
+  name: Лабораторные электронные весы
+  location: Лаборатория, ауд. 214
+  category: Лабораторное
+  description: Для взвешивания небольших образцов и демонстраций на практикуме.
+  demo: true
+- id: demo-document-camera
+  name: Документ-камера
+  location: Лаборатория, ауд. 210
+  category: Презентации
+  description: Для показа бумажных схем, рукописных расчётов и мелких образцов на большом экране.
+  demo: true
 admin_users:
 - id: admin-01
   name: Мария Волкова

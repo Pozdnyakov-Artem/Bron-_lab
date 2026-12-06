@@ -2,9 +2,12 @@
 const $ = id => document.getElementById(id);
 const state = {user:null, equipment:[], mine:[], occupancy:new Map(), category:'Все', date:'', today:'', csrf:document.querySelector('meta[name="csrf-token"]').content, hours:{start:'09:00',end:'18:00'}, selected:null, detailReady:false, catalogEpoch:0, detailEpoch:0, submitting:false};
 const roleNames = {student:'Студент',teacher:'Преподаватель',admin:'Администратор'};
+const equipmentOrder = new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
 function updateClock(settings){
   state.clock=settings;state.today=settings.today;state.earliestDate=settings.earliest_date;state.earliestTime=settings.earliest_time;
   $('detail-date').min=state.today;
+  $('catalog-date').min=state.today;
+  if($('assistant-date'))$('assistant-date').min=state.today;
   const localTime=settings.now?.slice(11,16)||'';
   $('today-label').textContent=`${numberDate(state.today)} · ${localTime} НСК`;
   $('zone-label').textContent=`Новосибирск · ${localTime} (UTC+7)`;
@@ -17,9 +20,19 @@ const mins = time => Number(time.slice(0,2))*60+Number(time.slice(3));
 const timeOf = value => `${String(Math.floor(value/60)).padStart(2,'0')}:${String(value%60).padStart(2,'0')}`;
 const escape = value => String(value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 function art(item){const words=`${item.category} ${item.name}`.toLowerCase();if(/камер|фото/.test(words))return 'camera';if(/проектор/.test(words))return 'projector';if(/микроскоп/.test(words))return 'microscope';if(/аудио|микрофон|звук/.test(words))return 'audio';return 'equipment';}
+function setEquipmentImage(image,item){
+  const placeholder=`/static/${art(item)}.svg`;
+  const picture=item.photo_url||item.illustration_url;
+  image.onerror=picture?()=>{image.onerror=null;image.src=placeholder;image.classList.remove('equipment-photo');}:null;
+  image.classList.toggle('equipment-photo',Boolean(picture));
+  image.src=picture||placeholder;
+}
 function showError(id,message){$(id).textContent=message||'';$(id).hidden=!message;}
 async function api(path,options={}){
-  const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','X-CSRF-Token':state.csrf,...options.headers}});
+  const headers={'X-CSRF-Token':state.csrf,...options.headers};
+  if(!(options.body instanceof FormData))headers['Content-Type']='application/json';
+  const response=await fetch(path,{...options,headers});
+  if(response.status===413&&options.body instanceof FormData)throw new Error('Фотография должна быть не больше 5 МБ');
   let data;try{data=await response.json();}catch{throw new Error('Сервер недоступен. Попробуйте обновить страницу.');}
   if(data.csrf_token)state.csrf=data.csrf_token;
   if(data.now&&data.today)updateClock(data);
@@ -34,6 +47,14 @@ function showLogin(){
   $('boot').hidden=true;$('app-view').hidden=true;$('login-view').hidden=false;
   if($('booking-dialog').open)$('booking-dialog').close();
   if($('equipment-dialog').open)$('equipment-dialog').close();
+  $('only-free').checked=false;
+  $('show-hidden').checked=false;
+  $('only-free').disabled=false;
+  $('catalog-sort').disabled=false;
+  $('catalog-sort').value='name';$('catalog-location').value='';$('search').value='';state.category='Все';
+  $('assistant-form')?.reset();
+  $('assistant-results')?.replaceChildren();
+  if($('assistant-status'))showError('assistant-status','');
   authTab('login');$('register-form').reset();$('add-equipment').hidden=true;$('toast').hidden=true;
   state.catalogEpoch++;state.detailEpoch++;state.equipment=[];state.mine=[];state.occupancy.clear();$('password').value='';
 }
@@ -42,6 +63,7 @@ async function showApp(){
   $('department-label').textContent=state.department;$('user-name').textContent=state.user.name;$('user-role').textContent=roleNames[state.user.role];
   $('avatar').textContent=state.user.name.split(' ').slice(0,2).map(n=>n[0]).join('');
   $('add-equipment').hidden=state.user.role!=='admin';
+  $('show-hidden-label').hidden=state.user.role!=='admin';
   $('today-label').textContent=numberDate(state.today);$('catalog-date').value=state.date;
   $('detail-date').min=state.today;
   $('hours-label').textContent=`Рабочие часы ${state.hours.start}–${state.hours.end}`;$('zone-label').textContent=state.timezone;
@@ -60,22 +82,51 @@ function navigate(page){
   $('breadcrumb').innerHTML=`Лаборатория <span>/</span> ${page==='catalog'?'Каталог':'Мои брони'}`;
 }
 function renderCategories(){
-  const categories=['Все',...new Set(state.equipment.map(item=>item.category))];
+  const visibility=$('show-hidden').checked?'hidden':'available';
+  const shown=state.equipment.filter(item=>item.status===visibility);
+  const categories=['Все',...new Set(shown.map(item=>item.category))];
   if(!categories.includes(state.category))state.category='Все';
   $('categories').replaceChildren(...categories.map(category=>{const button=document.createElement('button');button.className='category-chip'+(category===state.category?' active':'');button.textContent=category;button.setAttribute('aria-pressed',category===state.category);button.onclick=()=>{state.category=category;renderCategories();renderCatalog();};return button;}));
+  const select=$('catalog-location'),selected=select.value;
+  const locations=[...new Set(shown.map(item=>item.location))].sort(equipmentOrder.compare);
+  select.replaceChildren(new Option('Все места',''),...locations.map(location=>new Option(location,location)));
+  select.value=locations.includes(selected)?selected:'';
 }
 function renderCatalog(){
   const query=$('search').value.trim().toLowerCase();
-  const items=state.equipment.filter(item=>(state.category==='Все'||item.category===state.category)&&`${item.name} ${item.description} ${item.location}`.toLowerCase().includes(query));
-  $('catalog-count').textContent=items.length;$('stat-total').textContent=state.equipment.length;
-  $('stat-free').textContent=state.equipment.filter(item=>state.occupancy.has(item.id)&&state.occupancy.get(item.id).length===0).length;
+  const hidden=$('show-hidden').checked;
+  const onlyFree=!hidden&&$('only-free').checked;
+  const location=$('catalog-location').value;
+  const sortByFree=!hidden&&$('catalog-sort').value==='free';
+  const remaining=new Map([...state.occupancy].map(([id,intervals])=>[id,
+    gaps(intervals,state.date).reduce((total,[start,end])=>total+mins(end)-mins(start),0)]));
+  const freeTime=item=>remaining.get(item.id)??-1;
+  const items=state.equipment.filter(item=>item.status===(hidden?'hidden':'available')&&(state.category==='Все'||item.category===state.category)
+    &&(!location||item.location===location)&&(!onlyFree||freeTime(item)>0)
+    &&`${item.name} ${item.category} ${item.description} ${item.location}`.toLowerCase().includes(query));
+  items.sort((a,b)=>(sortByFree?freeTime(b)-freeTime(a):0)||equipmentOrder.compare(a.name,b.name));
+  $('reset-catalog').hidden=!(query||state.category!=='Все'||location||onlyFree||sortByFree);
+  $('catalog-count').textContent=items.length;$('stat-total').textContent=state.equipment.filter(item=>item.status==='available').length;
+  $('stat-free').textContent=state.equipment.filter(item=>freeTime(item)>0&&state.occupancy.get(item.id).length===0&&earliestStart(state.date)<=state.hours.start).length;
+  $('catalog-empty-hint').textContent=hidden?'Скрытые карточки можно вернуть в каталог через редактирование.':onlyFree?'Выберите другую дату или измените фильтры.':'Измените запрос или сбросьте фильтры.';
   $('catalog-empty').hidden=items.length>0;
   $('equipment-grid').replaceChildren(...items.map(item=>{
-    const intervals=state.occupancy.get(item.id);const free=intervals?.length===0;const unknown=!intervals;const card=document.createElement('article');card.className='equipment-card';
-    const remaining=intervals?gaps(intervals,state.date).reduce((n,[a,b])=>n+mins(b)-mins(a),0):0;
-    card.innerHTML=`<div class="card-art ${art(item)}"><span class="availability-badge ${free?'':'busy'}"><span class="dot"></span>${unknown?'Расписание недоступно':free?'Свободно весь день':remaining===0?'День занят':'Есть занятые интервалы'}</span><img src="/static/${art(item)}.svg" alt="" loading="lazy"></div><div class="card-content"><span class="tiny">${escape(item.category)}</span><h3>${escape(item.name)}</h3><p class="card-location">${escape(item.location)}</p><p class="card-description">${escape(item.description)}</p></div><div class="card-bottom"><span>${unknown?'Проверьте расписание':`${Math.floor(remaining/60)} ч ${remaining%60?remaining%60+' мин ':''}свободно`}</span><button type="button" aria-label="Забронировать ${escape(item.name)}">Забронировать ↗</button></div>`;
-    card.querySelector('button').onclick=()=>openDetail(item);return card;
+    const intervals=state.occupancy.get(item.id);const free=intervals?.length===0&&earliestStart(state.date)<=state.hours.start;const card=document.createElement('article');card.className='equipment-card';
+    const remaining=Math.max(0,freeTime(item));
+    const availability=hidden?'Скрыта':!intervals?'Расписание недоступно':free?'Свободно весь день':remaining>0?'Есть свободное время':'Свободного времени нет';
+    const timing=hidden?'Новые брони закрыты':!intervals?'Проверьте расписание':`${Math.floor(remaining/60)} ч ${remaining%60?remaining%60+' мин ':''}свободно`;
+    card.innerHTML=`<div class="card-art ${art(item)}"><span class="availability-badge ${free?'':'busy'}"><span class="dot"></span>${availability}</span><img alt="" loading="lazy"></div><div class="card-content"><span class="tiny">${escape(item.category)}</span>${item.demo?'<span class="demo-label">Демо</span>':''}<h3>${escape(item.name)}</h3><p class="card-location">${escape(item.location)}</p><p class="card-description">${escape(item.description)}</p></div><div class="card-bottom"><span>${timing}</span><div class="card-actions"></div></div>`;
+    setEquipmentImage(card.querySelector('img'),item);
+    const actions=card.querySelector('.card-actions');
+    if(item.can_edit)actions.append(cardButton('Редактировать',item,()=>openEquipmentForm(item)));
+    if(!hidden)actions.append(cardButton('Забронировать',item,()=>openDetail(item)));
+    return card;
   }));
+}
+function cardButton(label,item,onClick){
+  const button=document.createElement('button');
+  button.type='button';button.textContent=label;button.setAttribute('aria-label',`${label} ${item.name}`);button.onclick=onClick;
+  return button;
 }
 function renderMine(){
   const upcoming=state.mine.filter(item=>item.date>=state.today);$('stat-mine').textContent=upcoming.length;$('mine-count').textContent=upcoming.length;
@@ -87,12 +138,13 @@ async function refresh(initial=false){
   const epoch=++state.catalogEpoch;if(initial)showError('catalog-error','');
   $('refresh').disabled=true;
   try{
-    const [catalog,mine,settings]=await Promise.all([api('/api/equipment'),api('/api/bookings'),api('/api/session')]);
-    const date=state.date;
-    const results=await Promise.all(catalog.equipment.map(async item=>[item.id,(await api(`/api/equipment/${encodeURIComponent(item.id)}/bookings?date=${date}`)).bookings]));
+    const params=new URLSearchParams({date:state.date});
+    if(state.user?.role==='admin')params.set('include_hidden','1');
+    const catalogUrl=`/api/equipment?${params}`;
+    const [catalog,mine,settings]=await Promise.all([api(catalogUrl),api('/api/bookings'),api('/api/session')]);
     if(epoch!==state.catalogEpoch||!state.user)return;
     updateClock(settings);
-    state.equipment=catalog.equipment;state.mine=mine.bookings;state.occupancy=new Map(results);
+    state.equipment=catalog.equipment;state.mine=mine.bookings;state.occupancy=new Map(Object.entries(catalog.availability));
     renderCategories();renderCatalog();renderMine();online(true);showError('catalog-error','');
   }catch(error){if(epoch===state.catalogEpoch){online(false);showError('catalog-error',error.message);}}
   finally{if(epoch===state.catalogEpoch)$('refresh').disabled=false;}
@@ -104,10 +156,10 @@ function gaps(intervals,date){
   if(position<state.hours.end)result.push([position,state.hours.end]);return result;
 }
 function setTimes(start,end){$('start-time').value=start;$('end-time').value=timeOf(Math.min(mins(start)+60,mins(end)));}
-async function openDetail(item){
-  state.selected=item;showError('booking-error','');$('detail-title').textContent=item.name;$('detail-category').textContent=item.category;
-  $('detail-description').textContent=item.description;$('detail-location').textContent=item.location;$('detail-image').src=`/static/${art(item)}.svg`;
-  $('detail-date').value=state.date<state.today?state.today:state.date;$('booking-dialog').showModal();document.body.classList.add('modal-open');await loadDetail(true);
+async function openDetail(item,date=state.date){
+  state.selected=item;showError('booking-error','');$('detail-title').textContent=item.name;$('detail-category').textContent=item.demo?`${item.category} · Демопозиция`:item.category;
+  $('detail-description').textContent=item.description;$('detail-location').textContent=item.location;setEquipmentImage($('detail-image'),item);
+  $('detail-date').value=date<state.today?state.today:date;$('booking-dialog').showModal();document.body.classList.add('modal-open');return loadDetail(true);
 }
 async function loadDetail(resetTimes=false){
   const epoch=++state.detailEpoch;state.detailReady=false;$('book-submit').disabled=true;$('schedule-state').textContent='Обновляем…';
@@ -130,6 +182,7 @@ async function loadDetail(resetTimes=false){
     if(!free.length)$('free-slots').textContent='Свободного времени нет. Выберите другую дату.';
     if(resetTimes){if(free.length)setTimes(...free[0]);else{$('start-time').value='';$('end-time').value='';}}
     state.detailReady=free.length>0;$('book-submit').disabled=!state.detailReady;
+    return free;
   }catch(error){if(epoch===state.detailEpoch){showError('booking-error',error.message);$('schedule-state').textContent='Недоступно';$('occupancy').textContent='Не удалось загрузить расписание';}}
 }
 let toastTimer;
@@ -149,18 +202,55 @@ $('register-form').addEventListener('submit',async event=>{
   try{const data=await api('/api/register',{method:'POST',body:JSON.stringify({name:$('register-name').value.trim(),email,password:$('register-password').value,password_confirm:$('register-confirm').value})});state.user=data.user;$('register-form').reset();const settings=await api('/api/session');Object.assign(state,{today:settings.today,date:settings.today,hours:settings.work_hours,timezone:settings.timezone,department:settings.department});await showApp();toast('Вы вошли как студент. Выберите предмет в каталоге.','Аккаунт создан');}
   catch(error){showError('register-error',error.message);}finally{$('register-submit').disabled=false;}
 });
-$('add-equipment').onclick=()=>{
-  if(state.user?.role!=='admin')return;
-  $('equipment-form').reset();showError('equipment-error','');
+let editingEquipment;
+function openEquipmentForm(item=null){
+  if(state.user?.role!=='admin'||(item&&!item.can_edit))return;
+  editingEquipment=item;
+  $('equipment-form').reset();
+  showError('equipment-error','');
+  $('equipment-title').textContent=item?'Редактировать карточку':'Добавить предмет';
+  $('equipment-submit').textContent=item?'Сохранить изменения':'Добавить в каталог';
+  for(const key of ['name','location','category','description'])$('equipment-'+key).value=item?.[key]||'';
+  $('equipment-visibility').hidden=!item;
+  $('equipment-status').disabled=!item;
+  $('equipment-status').value=item?.status||'available';
+  const photo=$('equipment-photo-current');
+  photo.hidden=!item?.photo_url;
+  if(item?.photo_url)photo.src=item.photo_url;
+  else photo.removeAttribute('src');
+  $('remove-photo-label').hidden=!item?.photo_url;
+  $('remove-photo').disabled=!item?.photo_url;
   $('equipment-categories').replaceChildren(...[...new Set(state.equipment.map(e=>e.category))].map(category=>{const option=document.createElement('option');option.value=category;return option;}));
   $('equipment-dialog').showModal();document.body.classList.add('modal-open');
-};
+}
+$('add-equipment').onclick=()=>openEquipmentForm();
 $('close-equipment').onclick=()=>$('equipment-dialog').close();
+$('equipment-dialog').addEventListener('cancel',event=>{if($('equipment-submit').disabled)event.preventDefault();});
 $('equipment-dialog').addEventListener('close',()=>document.body.classList.remove('modal-open'));
+$('equipment-photo').addEventListener('change',()=>{if($('equipment-photo').files.length)$('remove-photo').checked=false;});
+$('remove-photo').addEventListener('change',()=>{if($('remove-photo').checked)$('equipment-photo').value='';});
 $('equipment-form').addEventListener('submit',async event=>{
-  event.preventDefault();showError('equipment-error','');$('equipment-submit').disabled=true;
-  try{const result=await api('/api/equipment',{method:'POST',body:JSON.stringify({name:$('equipment-name').value.trim(),location:$('equipment-location').value.trim(),category:$('equipment-category').value.trim(),description:$('equipment-description').value.trim()})});$('equipment-dialog').close();state.category='Все';$('search').value='';await refresh(true);toast(`${result.equipment.name} · ${result.equipment.location}`,'Предмет добавлен');}
-  catch(error){showError('equipment-error',error.message);}finally{$('equipment-submit').disabled=false;}
+  event.preventDefault();
+  if($('equipment-submit').disabled)return;
+  const file=$('equipment-photo').files[0];
+  if(file?.size>5*1024*1024){showError('equipment-error','Фотография должна быть не больше 5 МБ');return;}
+  showError('equipment-error','');
+  const item=editingEquipment;
+  const payload=new FormData(event.currentTarget);
+  if(!file)payload.delete('photo');
+  $('equipment-submit').disabled=true;
+  $('close-equipment').disabled=true;
+  try{
+    const url=item?`/api/equipment/${encodeURIComponent(item.id)}`:'/api/equipment';
+    const result=await api(url,{method:item?'PATCH':'POST',body:payload});
+    $('equipment-dialog').close();
+    $('show-hidden').checked=result.equipment.status==='hidden';
+    $('only-free').disabled=$('show-hidden').checked;
+    state.category='Все';$('search').value='';
+    await refresh(true);
+    toast(result.equipment.name,item?'Карточка обновлена':'Предмет добавлен');
+  }catch(error){showError('equipment-error',error.message);}
+  finally{$('equipment-submit').disabled=false;$('close-equipment').disabled=false;}
 });
 $('login-form').addEventListener('submit',async event=>{
   event.preventDefault();showError('login-error','');$('login-submit').disabled=true;
@@ -171,6 +261,18 @@ $('show-password').onclick=()=>{const visible=$('password').type==='password';$(
 $('logout').onclick=async()=>{try{await api('/api/logout',{method:'POST',body:'{}'});state.user=null;showLogin();}catch(error){showError('catalog-error',error.message);}};
 $('nav-catalog').onclick=()=>navigate('catalog');$('to-catalog').onclick=()=>navigate('catalog');$('nav-mine').onclick=()=>navigate('mine');
 $('search').addEventListener('input',renderCatalog);
+$('only-free').addEventListener('change',renderCatalog);
+$('catalog-location').addEventListener('change',renderCatalog);
+$('catalog-sort').addEventListener('change',renderCatalog);
+$('reset-catalog').onclick=()=>{
+  $('catalog-location').value='';$('catalog-sort').value='name';$('search').value='';$('only-free').checked=false;
+  state.category='Все';renderCategories();renderCatalog();
+};
+$('show-hidden').addEventListener('change',()=>{
+  $('only-free').disabled=$('show-hidden').checked;
+  $('catalog-sort').disabled=$('show-hidden').checked;
+  state.category='Все';renderCategories();renderCatalog();
+});
 $('catalog-date').addEventListener('change',()=>{if(!$('catalog-date').value)return;state.date=$('catalog-date').value;state.occupancy.clear();renderCatalog();refresh();});
 $('refresh').onclick=()=>refresh(true);
 $('detail-date').addEventListener('change',()=>{showError('booking-error','');if($('detail-date').value)loadDetail(true);else{state.detailReady=false;$('book-submit').disabled=true;}});

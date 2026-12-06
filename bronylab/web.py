@@ -2,19 +2,24 @@ from collections import defaultdict, deque
 from datetime import timedelta
 from functools import wraps
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 import hmac
+import mimetypes
 import os
 import secrets
-from flask import Flask, jsonify, render_template, request, session
+from flask import Flask, Response, jsonify, render_template, request, session, url_for
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
+from . import assistant
 from .config import load_config, day
 from .errors import LabError
-from .repository import Repository
+from .photos import MAX_PHOTO_BYTES, normalize_photo
+from .repository import Repository, can_manage_equipment
 from .service import BookingService, audit, make_logger, booking_clock
 from .validation import registration, equipment as validate_equipment
+
+mimetypes.add_type("image/webp", ".webp")
 
 
 def create_app(config_path, test_config=None):
@@ -25,7 +30,8 @@ def create_app(config_path, test_config=None):
     app = Flask(__name__)
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                       SESSION_COOKIE_SECURE=os.environ.get("BRONYLAB_HTTPS") == "1",
-                      PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=16384)
+                      PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=16384,
+                      ASSISTANT_API_KEY=os.environ.get("BRONYLAB_ASSISTANT_API_KEY"))
     if test_config:
         app.config.update(test_config)
     secret = app.config.get("SECRET_KEY") or os.environ.get("BRONYLAB_SECRET_KEY")
@@ -46,11 +52,15 @@ def create_app(config_path, test_config=None):
     service = BookingService(config, repository, logger)
     attempts = defaultdict(deque)
     registrations = defaultdict(deque)
+    assistant_attempts = defaultdict(deque)
+    assistant_budget = defaultdict(deque)
+    assistant_capacity = BoundedSemaphore(2)
+    photo_capacity = BoundedSemaphore(1)
     lock = Lock()
     dummy_hash = generate_password_hash(secrets.token_hex(16))
 
-    def rate_limit(bucket, limit, window, message):
-        key = request.remote_addr or "unknown"
+    def rate_limit(bucket, limit, window, message, key=None):
+        key = key or request.remote_addr or "unknown"
         now = monotonic()
         with lock:
             for address in list(bucket):
@@ -80,6 +90,45 @@ def create_app(config_path, test_config=None):
             return fn(user, *args, **kwargs)
         return wrapped
 
+    def equipment_view(item, user):
+        data = {field: item[field] for field in ("id", "name", "location", "description", "category", "status", "source")}
+        data["can_edit"] = can_manage_equipment(user, item)
+        data["demo"] = bool(item["demo"])
+        data["photo_url"] = url_for("equipment_photo", uid=item["id"], v=item["photo_version"]) if item["photo_version"] else None
+        data["illustration_url"] = url_for("static", filename="catalog/" + item["illustration"]) if item["illustration"] else None
+        return data
+
+    def equipment_payload(editing=False):
+        photo = None
+        upload = None
+        status = None
+        remove = False
+        if request.mimetype == "multipart/form-data":
+            request.max_content_length = MAX_PHOTO_BYTES + 32 * 1024
+            request.max_form_parts = 8
+            payload = request.form.to_dict()
+            if set(request.files) - {"photo"} or len(request.files.getlist("photo")) > 1:
+                raise LabError("INVALID_PHOTO", "Можно загрузить одну фотографию")
+            upload = request.files.get("photo")
+        else:
+            payload = request.get_json(silent=True)
+        if editing and isinstance(payload, dict):
+            status = payload.pop("status", None)
+            remove = payload.pop("remove_photo", False)
+            if status not in (None, "available", "hidden") or remove not in (False, True, "1"):
+                raise LabError("INVALID_RULE", "Проверьте видимость карточки и настройки фотографии")
+        item = validate_equipment(payload)
+        if upload:
+            if remove:
+                raise LabError("INVALID_PHOTO", "Выберите замену или удаление фотографии")
+            if not photo_capacity.acquire(blocking=False):
+                raise LabError("RATE_LIMITED", "Сервер обрабатывает другую фотографию. Попробуйте чуть позже", 429)
+            try:
+                photo = normalize_photo(upload)
+            finally:
+                photo_capacity.release()
+        return item, status, photo, bool(remove)
+
     @app.before_request
     def check_csrf():
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
@@ -105,11 +154,14 @@ def create_app(config_path, test_config=None):
 
     @app.errorhandler(HTTPException)
     def http_error(exc):
+        if exc.code == 413 and request.path.startswith("/api/equipment") and request.mimetype == "multipart/form-data":
+            return jsonify(error={"code": "PHOTO_TOO_LARGE", "message": "Фотография должна быть не больше 5 МБ"}), 413
         return jsonify(error={"code": "INVALID_RULE" if exc.code in (400, 413, 415) else "HTTP_ERROR", "message": exc.description}), exc.code
 
     @app.get("/")
     def index():
-        return render_template("index.html", csrf_token=csrf(), department=config["department"])
+        return render_template("index.html", csrf_token=csrf(), department=config["department"],
+                               assistant_enabled=bool(app.config["ASSISTANT_API_KEY"]))
 
     @app.get("/help")
     def help_page():
@@ -167,18 +219,46 @@ def create_app(config_path, test_config=None):
     @app.get("/api/equipment")
     @require_user
     def equipment(user):
+        include_hidden = request.args.get("include_hidden") == "1"
+        if include_hidden and user["role"] != "admin":
+            raise LabError("PERMISSION_DENIED", "Скрытые карточки доступны администратору", 403)
+        date_arg = request.args.get("date")
+        if date_arg is not None:
+            selected = day(date_arg)
+            rows, availability = repository.catalog_snapshot(selected, include_hidden)
+        else:
+            rows = repository.catalog(include_hidden)
         audit(logger, "catalog", "ok")
-        return jsonify(equipment=repository.catalog())
+        response = {"equipment": [equipment_view(item, user) for item in rows
+                                  if item["status"] == "available" or can_manage_equipment(user, item)]}
+        if date_arg is not None:
+            response.update(date=selected, availability=availability)
+        return jsonify(response)
 
     @app.post("/api/equipment")
     @require_user
     def add_equipment(user):
         if user["role"] != "admin":
             raise LabError("PERMISSION_DENIED", "Добавлять предметы может только администратор", 403)
-        item = validate_equipment(request.get_json(silent=True))
-        result = repository.add_equipment(user["id"], item)
+        item, _, photo, _ = equipment_payload()
+        result = repository.add_equipment(user["id"], item, photo)
         audit(logger, "add-equipment", "ok", user_id=user["id"], equipment_id=result["id"])
-        return jsonify(equipment=result), 201
+        return jsonify(equipment=equipment_view(result, user)), 201
+
+    @app.patch("/api/equipment/<uid>")
+    @require_user
+    def edit_equipment(user, uid):
+        if user["role"] != "admin":
+            raise LabError("PERMISSION_DENIED", "Изменять карточки может только администратор", 403)
+        item, status, photo, remove = equipment_payload(editing=True)
+        result = repository.update_equipment(user["id"], uid, item, status, photo, remove)
+        audit(logger, "edit-equipment", "ok", user_id=user["id"], equipment_id=uid, visibility=result["status"])
+        return jsonify(equipment=equipment_view(result, user))
+
+    @app.get("/api/equipment/<uid>/photo")
+    @require_user
+    def equipment_photo(user, uid):
+        return Response(repository.equipment_photo(uid, user), mimetype="image/jpeg")
 
     @app.get("/api/equipment/<uid>/bookings")
     @require_user
@@ -192,6 +272,29 @@ def create_app(config_path, test_config=None):
     @require_user
     def mine(user):
         return jsonify(bookings=repository.mine(user["id"]))
+
+    @app.post("/api/assistant")
+    @require_user
+    def ask_assistant(user):
+        payload = request.get_json(silent=True)
+        query = assistant.query_from(payload)
+        if assistant.blocked(query):
+            return jsonify(kind="off_topic", message=assistant.OFF_TOPIC)
+        key = app.config["ASSISTANT_API_KEY"]
+        if not key:
+            raise LabError("ASSISTANT_UNAVAILABLE", "Помощник временно недоступен. Расписание можно открыть в каталоге.", 503)
+        message = "Слишком много запросов к помощнику. Попробуйте чуть позже."
+        rate_limit(assistant_attempts, 8, 60, message, key=user["id"])
+        if not assistant_capacity.acquire(blocking=False):
+            raise LabError("RATE_LIMITED", "Помощник занят. Попробуйте чуть позже.", 429)
+        try:
+            rate_limit(assistant_budget, 30, 60, message, key="all")
+            result = assistant.answer(key, config, repository, query, payload.get("date"))
+            for match in result.get("results", []):
+                match["equipment"] = equipment_view(match["equipment"], user)
+            return jsonify(result)
+        finally:
+            assistant_capacity.release()
 
     @app.post("/api/bookings")
     @require_user

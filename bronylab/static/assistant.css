@@ -1,0 +1,39 @@
+.assistant-panel {
+  margin-bottom: 32px;
+  padding: clamp(16px, 2.8vw, 26px);
+  background: #f0f5eb;
+  border: 1px solid #d5e0d0;
+  border-radius: 12px;
+}
+.assistant-panel h2 { font-size: 20px; }
+.assistant-panel p { margin: 8px 0; color: #435748; font-size: 12px; }
+.assistant-panel form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: 10px;
+  margin-top: 16px;
+}
+.assistant-panel label { display: grid; gap: 5px; font-size: 12px; color: #334c3d; }
+.assistant-panel input {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px 10px;
+  background: white;
+  border: 1px solid #aebfad;
+  border-radius: 7px;
+  font: inherit;
+  color: var(--ink);
+}
+.assistant-panel form button { min-height: 42px; margin: 0; }
+.assistant-item { margin-top: 10px; padding: 10px 12px; background: white; border-radius: 8px; }
+.assistant-item summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.assistant-day { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 8px; }
+.assistant-day strong { min-width: 105px; font-size: 12px; font-weight: 500; }
+.availability-filter { display: inline-flex; gap: 8px; align-items: center; margin: 0 0 16px; font-size: 12px; cursor: pointer; }
+.availability-filter input { width: 16px; height: 16px; accent-color: var(--green); }
+@media (max-width: 580px) {
+  .assistant-panel form { grid-template-columns: minmax(0, 1fr) auto; }
+  .assistant-panel label:first-child { grid-column: 1 / -1; }
+}

@@ -134,9 +134,11 @@ CLI run → Planner → Executor → BookingService → лог
 | GET | `/api/session` | Пользователь, CSRF, рабочие часы, часовой пояс и дата подразделения |
 | POST | `/api/login` | `{user_id, password}`; user_id принимает выданный логин или почту; новый CSRF |
 | POST | `/api/register` | `{name, email, password, password_confirm}`; только @g.nsu.ru, роль student, вход после регистрации |
-| POST | `/api/equipment` | Только admin: `{name, location, category, description}`; 201 с карточкой |
+| POST | `/api/equipment` | Администратор создаёт карточку. JSON с данными или multipart-форма с фотографией |
+| PATCH | `/api/equipment/<id>` | Редактирование карточки, видимости и фотографии администратором |
+| GET | `/api/equipment/<id>/photo` | Загруженная фотография доступной пользователю карточки |
 | POST | `/api/logout` | Выход, новый CSRF |
-| GET | `/api/equipment` | Доступное оборудование |
+| GET | `/api/equipment?date=YYYY-MM-DD` | Каталог и занятые интервалы на выбранную дату. Параметр даты необязателен. Администратор может добавить `include_hidden=1` |
 | GET | `/api/equipment/<id>/bookings?date=YYYY-MM-DD` | Занятые интервалы |
 | GET | `/api/bookings` | Только свои брони |
 | POST | `/api/bookings` | `{equipment_id, date, start_time, end_time, id?}` |
@@ -186,6 +188,6 @@ python -m pytest -q
 
 ## Миграция 0.2.0
 
-При старте в users добавляются source (config/web) и уникальный email, в equipment — source. Старые строки считаются config. Изменения выполняются транзакционно; пароли и брони сохраняются. Уникальный индекс email регистронезависимый. Регистрация и добавление предмета используют BEGIN IMMEDIATE, поэтому конкурирующие запросы не обходят уникальность почты и лимит 30 предметов. Перед серверным обновлением создаётся резервная копия SQLite.
+При старте обновляются таблицы SQLite и синхронизируются исходные позиции из конфигурации. Изменённые через сайт карточки защищены от перезаписи при запуске. Поле `demo` помечает демонстрационную позицию, `illustration` ссылается на WebP в `bronylab/static/catalog/`. Загруженные администратором фотографии хранятся отдельно в SQLite. Уникальный индекс email регистронезависимый. Регистрация и создание предмета используют `BEGIN IMMEDIATE` для соблюдения уникальности почты и лимита 30 предметов. Перед серверным обновлением создаётся резервная копия SQLite.
 
 Для изменения пользовательского руководства отредактируйте docs/USER_MANUAL.md, затем соберите bronylab/templates/help.html скриптом scripts/build_manual.py (нужен пакет Markdown для сборки, не для работы сайта). Скриншоты лежат в docs/screenshots/manual и bronylab/static/manual/manual.
